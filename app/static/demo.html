@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>钱包 · 余额提醒演示</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --line: #e3e6ea; --text: #1c2024; --sub: #6b7480;
+    --up: #d93026; --down: #1a8f4d; --info: #2f6fed; --warn: #e08a00; --crit: #d93026;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 880px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--sub); margin-bottom: 20px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .card h2 { font-size: 14px; margin: 0 0 12px; color: var(--sub); font-weight: 600; }
+  .balance { font-size: 34px; font-weight: 700; letter-spacing: -0.5px; }
+  .balance small { font-size: 15px; color: var(--sub); font-weight: 500; margin-left: 4px; }
+  .row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row span:last-child { font-variant-numeric: tabular-nums; }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 7px 12px;
+           cursor: pointer; font-size: 13px; color: var(--text); }
+  button:hover { border-color: #c3c9d1; background: #fafbfc; }
+  button.primary { background: var(--info); border-color: var(--info); color: #fff; }
+  .tag { display: inline-block; padding: 1px 7px; border-radius: 20px; font-size: 12px; }
+  .tag.armed { background: #e8f1ff; color: var(--info); }
+  .tag.sent { background: #f0f1f3; color: var(--sub); }
+  .tag.low { background: #fdecea; color: var(--crit); }
+  .log { margin-top: 16px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+         max-height: 220px; overflow: auto; background: #1c2024; color: #cfd6dd;
+         border-radius: 8px; padding: 12px; }
+  .log div { padding: 2px 0; }
+  .log .w { color: #ffb84d; } .log .e { color: #ff7b72; } .log .ok { color: #7ee787; }
+  /* 弹窗 */
+  .mask { position: fixed; inset: 0; background: rgba(0,0,0,.38); display: none;
+          align-items: center; justify-content: center; }
+  .mask.show { display: flex; }
+  .modal { background: #fff; border-radius: 12px; padding: 24px 26px; width: 380px;
+           box-shadow: 0 20px 60px rgba(0,0,0,.2); }
+  .modal h3 { margin: 0 0 8px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .modal p { margin: 0 0 18px; color: var(--sub); }
+  .modal .acts { display: flex; justify-content: flex-end; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>钱包 · 余额提醒演示</h1>
+  <div class="sub">充值扣费走双式记账；余额跌破阈值只在状态迁移时弹一次，回到阈值之上才重新武装。</div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>当前余额</h2>
+      <div class="balance"><span id="bal">--</span><small>元</small></div>
+      <div class="row"><span>冻结中</span><span id="frozen">--</span></div>
+      <div class="row"><span>连接状态</span><span id="conn">连接中…</span></div>
+      <div class="btns">
+        <button class="primary" onclick="act('recharge', 5000)">充值 50 元</button>
+        <button onclick="act('consume', 2000)">扣费 20 元</button>
+        <button onclick="act('consume', 4500)">扣费 45 元</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>提醒规则</h2>
+      <div id="rules"><div class="sub">加载中…</div></div>
+      <div class="btns">
+        <button onclick="setRule('warning', 3000)">warning 阈值 30 元</button>
+        <button onclick="setRule('critical', 1000)">critical 阈值 10 元</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="log" id="log"></div>
+</div>
+
+<div class="mask" id="mask">
+  <div class="modal">
+    <h3><span class="dot" id="mdot"></span><span id="mtitle">余额不足</span></h3>
+    <p id="mmsg"></p>
+    <div class="acts">
+      <button onclick="closeModal()">知道了</button>
+      <button class="primary" onclick="closeModal();act('recharge',5000)">去充值</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const USER = new URLSearchParams(location.search).get('user') || 'demo-user';
+const $ = id => document.getElementById(id);
+const yuan = fen => (fen / 100).toFixed(2);
+
+function log(msg, cls='') {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  $('log').prepend(d);
+}
+
+let rid = 0;
+const nextId = p => `${p}-${Date.now()}-${++rid}`;
+
+async function call(path, body) {
+  const r = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: {'Content-Type': 'application/json'},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`);
+  return data;
+}
+
+async function refresh() {
+  try {
+    const s = await call(`/api/alerts/${USER}/status`);
+    $('bal').textContent = yuan(s.balance);
+    $('frozen').textContent = yuan(s.frozen || 0) + ' 元';
+    $('rules').innerHTML = (s.rules && s.rules.length)
+      ? s.rules.map(r => `<div class="row">
+          <span>${r.level} · ${r.threshold_type === 'percentage' ? '占比' : '绝对'} ${yuan(r.threshold)} 元</span>
+          <span>
+            ${r.below ? '<span class="tag low">已低于</span>' : ''}
+            <span class="tag ${r.armed ? 'armed' : 'sent'}">${r.armed ? '已武装' : '已提醒'}</span>
+          </span></div>`).join('')
+      : '<div class="sub">还没配规则，点下面按钮加一条</div>';
+  } catch (e) { log('刷新失败：' + e.message, 'e'); }
+}
+
+async function act(kind, amount) {
+  try {
+    const res = await call(`/api/wallet/${kind}`, {
+      user_id: USER, amount, request_id: nextId(kind)
+    });
+    log(`${kind} ${yuan(amount)} 元 → 可用 ${yuan(res.available)} 元` +
+        (res.idempotent_replay ? '（幂等回放）' : ''), 'ok');
+    await refresh();
+  } catch (e) { log(`${kind} 失败：${e.message}`, 'e'); await refresh(); }
+}
+
+async function setRule(level, value) {
+  try {
+    await call('/api/alerts/rules', {
+      user_id: USER, level, threshold_type: 'absolute', threshold_value: value
+    });
+    log(`规则已设：${level} ${yuan(value)} 元`, 'ok');
+    await refresh();
+  } catch (e) { log('设规则失败：' + e.message, 'e'); }
+}
+
+function showModal(ev) {
+  const color = {info: '#2f6fed', warning: '#e08a00', critical: '#d93026'}[ev.level] || '#2f6fed';
+  $('mdot').style.background = color;
+  $('mtitle').textContent = ev.level === 'critical' ? '余额严重不足' : '余额不足';
+  $('mmsg').textContent = ev.message;
+  $('mask').classList.add('show');
+}
+function closeModal() { $('mask').classList.remove('show'); }
+
+// WebSocket：建连推 hello 快照，之后只在跨阈值时推；离线不补发
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws/wallet/${USER}`);
+  ws.onopen = () => { $('conn').textContent = '已连接'; log('WS 已连接，收到 hello 快照'); };
+  ws.onclose = () => { $('conn').textContent = '已断开，重连中…'; setTimeout(connect, 2000); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'hello') { $('bal').textContent = yuan(m.balance); refresh(); }
+    else if (m.type === 'low_balance') { log('推送：' + m.message, 'w'); showModal(m); refresh(); }
+    else if (m.type === 'heartbeat') { /* 保活，忽略 */ }
+  };
+}
+
+refresh();
+connect();
+</script>
+</body>
+</html>
